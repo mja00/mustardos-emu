@@ -8,6 +8,31 @@
 +#endif
  #if SDL_VIDEO_DRIVER_COCOA
      &COCOA_bootstrap,
+@@ -478,11 +481,19 @@
+             size_t driver_attempt_len = (driver_attempt_end != NULL) ? (driver_attempt_end - driver_attempt)
+                                                                      : SDL_strlen(driver_attempt);
+
+-            for (i = 0; bootstrap[i]; ++i) {
+-                if ((driver_attempt_len == SDL_strlen(bootstrap[i]->name)) &&
+-                    (SDL_strncasecmp(bootstrap[i]->name, driver_attempt, driver_attempt_len) == 0)) {
+-                    video = bootstrap[i]->create();
+-                    break;
++            /* Apps made for the device may ask for muOS's Mali driver; give them whichever driver this boot uses */
++            if (driver_attempt_len == 4 && SDL_strncasecmp(driver_attempt, "mali", 4) == 0) {
++                for (i = 0; bootstrap[i] && video == NULL; ++i) {
++                    video = bootstrap[i]->create();
++                }
++                i -= (video != NULL);
++            } else {
++                for (i = 0; bootstrap[i]; ++i) {
++                    if ((driver_attempt_len == SDL_strlen(bootstrap[i]->name)) &&
++                        (SDL_strncasecmp(bootstrap[i]->name, driver_attempt, driver_attempt_len) == 0)) {
++                        video = bootstrap[i]->create();
++                        break;
++                    }
+                 }
+             }
+
 --- a/src/video/SDL_sysvideo.h
 +++ b/src/video/SDL_sysvideo.h
 @@ -474,2 +474,3 @@

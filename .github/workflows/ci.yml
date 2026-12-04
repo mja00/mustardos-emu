@@ -47,6 +47,9 @@ jobs:
       - name: Build SDL2
         run: scripts/docker-run.sh sh scripts/build-sdl.sh
 
+      - name: Build Mesa
+        run: scripts/docker-run.sh sh scripts/build-mesa.sh
+
       - name: Build guest helpers and initramfs
         run: scripts/docker-run.sh sh scripts/build-guest.sh
 

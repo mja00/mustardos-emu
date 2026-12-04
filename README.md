@@ -21,7 +21,7 @@ flowchart LR
 | SD card | the release image as a real SD card (`mmcblk0`), grown to 16 GiB, with writes going to a qcow2 overlay |
 | Kernel | Linux 6.12 LTS with everything built in (`kernel/emu.config`) |
 | Display | virtio-gpu as `/dev/fb0`, 640x480 |
-| GPU (Mali) | none; SDL2 is replaced by the same version (2.28.5) with a framebuffer video driver, forced software renderer, premultiplied-alpha blending and muOS's joystick button order (`sdl/muosfb.patch`) |
+| GPU (Mali) | by default none; SDL2 is replaced by the same version (2.28.5) with a framebuffer video driver, forced software renderer, premultiplied-alpha blending and muOS's joystick button order (`sdl/muosfb.patch`). With `GPU=virgl`, OpenGL ES 3.2 through the host GPU (see [GPU mode](#gpu-mode)) |
 | Buttons and sticks | `emu-inputd` recreates the device's `muOS-Input-Source` gpio-keys node (buttons, D-pad, both sticks) and power key |
 | Rumble | no motor; `emu-inputd` prints `rumble on` / `rumble off` on the terminal running `run.sh` |
 | Battery | kernel test power supply renamed to `axp2202-battery` / `axp2202-usb`; set it with `scripts/battery.sh` |
@@ -33,7 +33,7 @@ Nothing in the firmware is patched on disk. A small initramfs mounts the rootfs,
 emulator payload to `/opt/emu`, starts `emu-inputd`, then hands over to muOS's own `/sbin/init`.
 It bind-mounts three files over the stock ones:
 
-- the framebuffer `libSDL2`;
+- the framebuffer `libSDL2` (in GPU mode it goes into the `/usr/lib` overlay with Mesa instead);
 - a stub `S75bluetooth.sh`, because the real one waits about 13 s for Wi-Fi and Bluetooth chips
   that don't exist before muOS starts its frontend;
 - `device/config/audio/pf_internal`, naming the Intel HDA sink so PipeWire doesn't wait 3 s for
@@ -46,7 +46,7 @@ Because of the stub, **Information > System Details** reports the system scripts
 Needs Docker (for the cross toolchain), `qemu-system-aarch64`, `sfdisk` and Python 3.
 
 ```sh
-./build.sh                                                   # kernel, SDL2, guest helpers (~5 min)
+./build.sh                                                   # kernel, SDL2, Mesa, guest helpers (~6 min)
 ./build.sh qemu                                              # optional patched QEMU, see below (~1 min)
 scripts/mkimage.sh ~/Downloads/MustardOS_RG35XX-H_2606.0_ANDROMEDA-*.img.gz
 scripts/run.sh                                               # opens a 640x480 window
@@ -68,8 +68,39 @@ the freshly made card, or delete both and rerun `mkimage.sh` for a factory-fresh
 Shut down from the muOS power menu or with `scripts/qmp.py powerdown`, which runs muOS's own
 power-off. Closing the window or killing QEMU works too, but muOS then shows an "Unexpected
 Power Loss" notice on the next boot (dismiss with B). Other knobs (`AUDIO`, `PAD`, `SSH_PORT`, `MEM`, `SMP`,
-`STATE`, `EXTRA_APPEND`) are listed at the top of `scripts/run.sh`. `STATE` points at another
+`STATE`, `GPU`, `EXTRA_APPEND`) are listed at the top of `scripts/run.sh`. `STATE` points at another
 card and socket directory, so a second VM can run alongside the first.
+
+### GPU mode
+
+```sh
+GPU=virgl scripts/run.sh             # or with --headless
+```
+
+`GPU=virgl` gives the guest OpenGL ES 3.2 through the host GPU, so apps that need GLES
+(PPSSPP, RetroArch's GL drivers, PortMaster GL ports) render. It uses `virtio-gpu-gl` with
+virglrenderer on the host, so the host needs working OpenGL; `--headless` uses QEMU's
+`egl-headless` display. The device's GPU stack is swapped out at boot, with nothing changed on the card:
+
+- Mesa 26.3 (EGL, GBM, GLES 1/2/3, the virgl driver; built by `scripts/build-mesa.sh`) is laid
+  over `/usr/lib` with a read-only overlay, replacing the `libEGL`/`libGLESv2`/`libGLESv1_CM`
+  symlinks to `libmali.so`. `/usr/lib` is read-only in this mode.
+- SDL2 uses its KMSDRM driver instead of `muosfb`, and the frontend uses the GLES2 renderer as
+  on the device. Apps asking for SDL's `mali` driver by name get KMSDRM.
+
+Limits of GPU mode:
+
+- Snapshots don't work: QEMU cannot migrate virgl state.
+- KMSDRM needs DRM master, so only one process can drive the screen at a time. On the device
+  several can draw to the framebuffer at once. To check GL from the shell while the frontend
+  runs, `SDL_KMSDRM_REQUIRE_DRM_MASTER=0 /opt/emu/gltest` prints the driver strings without
+  showing anything.
+- QEMU cannot screendump a GL scanout, so `scripts/qmp.py screenshot` falls back to
+  `/opt/emu/emu-shot` in the guest, which copies the screen back through the host share.
+- Apps built against libmali-only EGL extensions, such as fbdev native windows, won't work on
+  Mesa.
+- Stock QEMU 11.1.3 segfaults on exit with `egl-headless`, after the card is closed.
+  `qemu/egl-cleanup-order.patch` in the patched build fixes it.
 
 ## Controls
 
@@ -129,8 +160,9 @@ off in muOS and it stays off.
 
 ## Limits
 
-- No GPU: apps that need OpenGL ES (RetroArch's GL drivers, PortMaster GL ports, `libmustage`
-  overlays) do not render. Anything drawing through SDL2's 2D API or the framebuffer works.
+- No GPU by default: apps that need OpenGL ES (RetroArch's GL drivers, PortMaster GL ports,
+  `libmustage` overlays) do not render unless started with `GPU=virgl`. Anything drawing through
+  SDL2's 2D API or the framebuffer works in both modes.
 - `SDL_Joystick*EventCodeById`, four functions muOS adds to its SDL2 fork, are not provided;
   only the bundled DraStic uses them.
 - No Wi-Fi, Bluetooth, HDMI or LEDs. Rumble is only reported on the console.
@@ -142,5 +174,6 @@ off in muOS and it stays off.
 ## License
 
 MIT, see `LICENSE`. The patches apply to and are built into upstream code under its own terms:
-`kernel/*.patch` modifies Linux (GPL-2.0) and `sdl/` modifies SDL2 (zlib). MustardOS firmware
-is not included.
+`kernel/*.patch` modifies Linux (GPL-2.0), `sdl/` modifies SDL2 (zlib) and `qemu/*.patch`
+modifies QEMU (GPL-2.0). GPU mode ships an unmodified Mesa build (MIT). MustardOS firmware is
+not included.

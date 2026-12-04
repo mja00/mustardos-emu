@@ -8,20 +8,20 @@ script, 12 snapshots, 13 logs and SSH by default. Their numbers are kept so refe
 
 ## Fidelity gaps (an app can work here and break on the device)
 
-### 1. GPU / OpenGL ES rendering
+### 1. GPU / OpenGL ES rendering (partly done)
 
-**Today:** SDL2 draws in software to `/dev/fb0`. Apps that need OpenGL ES (RetroArch GL
-drivers, PortMaster GL ports, `libmustage` overlays) render nothing. The device has a Mali G31.
+**Done:** `GPU=virgl` (virtio-gpu-gl, guest Mesa virgl, SDL2 KMSDRM), see the README.
 
-**Options:**
+**Remaining:**
 
-- virtio-gpu with virgl (`-device virtio-gpu-gl`, `-display ...,gl=on`), Mesa's virgl GLES
-  driver cross-built for the guest's C library and shipped in the initramfs payload, and an
-  SDL2 KMSDRM/EGL path instead of `muosfb`. Fast, but the most work.
-- Mesa llvmpipe (software GLES) inside the guest. Simpler, slow under TCG; fine for menus
-  and light 2D-in-GL apps.
+- Snapshots in GPU mode: QEMU blocks migration while virgl is active.
+- Mesa llvmpipe (software GLES) as a mode that keeps snapshots and needs no host GL. It is slow
+  under TCG and needs LLVM in the guest (about 100 MB).
+- Concurrent drawers: on the device, overlays and apps can draw to the framebuffer while
+  another process holds the screen; KMSDRM allows only one DRM master.
+- `SDL_HQ_SCALER`/`SDL_ROTATION` in the KMSDRM path (see item 3).
 
-**Effort:** large. **Payoff:** highest; the largest remaining difference from the device.
+**Payoff:** high for the remaining items.
 
 ### 2. CPU speed
 
@@ -104,7 +104,7 @@ the RG40XX, RG CubeXX, RG34XX and similar devices sharing this firmware family.
 | 3 muOS SDL2 behaviour | Medium | High |
 | 5 Wi-Fi | Medium | Medium |
 | 14 Scripted UI tests | Medium | High |
-| 1 GPU rendering | Large | Highest |
+| 1 GPU rendering, remaining items | Medium to large | High |
 
-Suggested order: the small items first, then the muOS SDL2 behaviour, then GPU rendering if
-the apps being tested need it.
+Suggested order: the small items first, then the muOS SDL2 behaviour, then the remaining GPU
+items if the apps being tested need them.

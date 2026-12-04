@@ -24,8 +24,18 @@ mount -t ext4 -o rw,noatime "$ROOT_DEV" /newroot || { LOG "cannot mount $ROOT_DE
 mkdir -p /newroot/opt/emu /newroot/mnt/host
 cp -a /emu/. /newroot/opt/emu/
 
-# The device SDL2 only drives the Mali GPU; overlay the framebuffer build without touching the image file
-mount --bind /newroot/opt/emu/libSDL2-2.0.so.0.2800.5 /newroot/usr/lib/libSDL2-2.0.so.0.2800.5
+if grep -qw 'emu.gpu=virgl' /proc/cmdline; then
+	# Mesa's EGL/GLES replace the libmali symlinks; a read-only overlay hides them without touching the card
+	mkdir -p /newroot/opt/emu/gpu
+	mount -t tmpfs -o mode=755 emu-gpu /newroot/opt/emu/gpu
+	cp -a /emu-gpu/. /newroot/opt/emu/gpu/
+	chown -R 0:0 /newroot/opt/emu/gpu
+	mount -t overlay -o ro,lowerdir=/newroot/opt/emu/gpu:/newroot/usr/lib emu-gpu /newroot/usr/lib ||
+		LOG "GPU library overlay failed"
+else
+	# The device SDL2 only drives the Mali GPU; overlay the framebuffer build without touching the image file
+	mount --bind /newroot/opt/emu/libSDL2-2.0.so.0.2800.5 /newroot/usr/lib/libSDL2-2.0.so.0.2800.5
+fi
 
 # muOS holds its frontend until Bluetooth init ends, which only times out here (see the stub)
 mount --bind /newroot/opt/emu/S75bluetooth.sh /newroot/opt/muos/script/init/S75bluetooth.sh

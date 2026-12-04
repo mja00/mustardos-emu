@@ -1,0 +1,28 @@
+ui/egl-helpers: terminate the EGL display before destroying its GBM device
+
+egl-headless creates its EGL display on a GBM device. egl_cleanup() destroyed that device
+and closed its fd before eglTerminate(), so Mesa tore the display down through freed state
+and QEMU segfaulted on every exit with -display egl-headless and virtio-gpu-gl.
+
+--- a/ui/egl-helpers.c
++++ b/ui/egl-helpers.c
+@@ -741,14 +741,14 @@
+         qemu_egl_rn_ctx = NULL;
+     }
+
+-#ifdef CONFIG_GBM
+-    g_clear_pointer(&qemu_egl_rn_gbm_dev, gbm_device_destroy);
+-    g_clear_fd(&qemu_egl_rn_fd, NULL);
+-#endif
+-
+     if (qemu_egl_display) {
+         eglReleaseThread();
+         eglTerminate(qemu_egl_display);
+         qemu_egl_display = NULL;
+     }
++
++#ifdef CONFIG_GBM
++    g_clear_pointer(&qemu_egl_rn_gbm_dev, gbm_device_destroy);
++    g_clear_fd(&qemu_egl_rn_fd, NULL);
++#endif
+ }
