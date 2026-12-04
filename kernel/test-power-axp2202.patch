@@ -1,0 +1,27 @@
+Present the test power supplies under the RG35XX H PMIC names so muOS finds
+its battery and charger at the sysfs paths in its device config. Levels are
+set with test_power.* parameters on the kernel command line or at runtime in
+/sys/module/test_power/parameters.
+
+--- a/drivers/power/supply/test_power.c
++++ b/drivers/power/supply/test_power.c
+@@ -192,3 +192,3 @@
+ static char *test_power_ac_supplied_to[] = {
+-	"test_battery",
++	"axp2202-battery",
+ };
+@@ -199,3 +199,3 @@
+ 	[TEST_AC] = {
+-		.name = "test_ac",
++		.name = "axp2202-ac",
+ 		.type = POWER_SUPPLY_TYPE_MAINS,
+@@ -206,3 +206,3 @@
+ 	[TEST_BATTERY] = {
+-		.name = "test_battery",
++		.name = "axp2202-battery",
+ 		.type = POWER_SUPPLY_TYPE_BATTERY,
+@@ -218,3 +218,3 @@
+ 	[TEST_USB] = {
+-		.name = "test_usb",
++		.name = "axp2202-usb",
+ 		.type = POWER_SUPPLY_TYPE_USB,

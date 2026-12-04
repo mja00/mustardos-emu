@@ -1,0 +1,121 @@
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -66,4 +66,7 @@
+ /* Available video drivers */
+ static VideoBootStrap *bootstrap[] = {
++#if SDL_VIDEO_DRIVER_DUMMY
++    &MUOSFB_bootstrap,
++#endif
+ #if SDL_VIDEO_DRIVER_COCOA
+     &COCOA_bootstrap,
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -474,2 +474,3 @@
+ extern VideoBootStrap DUMMY_bootstrap;
+ extern VideoBootStrap DUMMY_evdev_bootstrap;
++extern VideoBootStrap MUOSFB_bootstrap;
+--- a/src/joystick/linux/SDL_sysjoystick.c
++++ b/src/joystick/linux/SDL_sysjoystick.c
+@@ -981,7 +981,8 @@
+         (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) >= 0)) {
+ 
+         /* Get the number of buttons, axes, and other thingamajigs */
+-        for (i = BTN_JOYSTICK; i < KEY_MAX; ++i) {
++        /* muOS numbers buttons in plain code order (volume keys first); its controller mappings depend on it */
++        for (i = 0; i < KEY_MAX; ++i) {
+             if (test_bit(i, keybit)) {
+ #ifdef DEBUG_INPUT_EVENTS
+                 SDL_Log("Joystick has button: 0x%x\n", i);
+@@ -991,16 +992,6 @@
+                 ++joystick->nbuttons;
+             }
+         }
+-        for (i = 0; i < BTN_JOYSTICK; ++i) {
+-            if (test_bit(i, keybit)) {
+-#ifdef DEBUG_INPUT_EVENTS
+-                SDL_Log("Joystick has button: 0x%x\n", i);
+-#endif
+-                joystick->hwdata->key_map[i] = joystick->nbuttons;
+-                joystick->hwdata->has_key[i] = SDL_TRUE;
+-                ++joystick->nbuttons;
+-            }
+-        }
+         for (i = ABS_HAT0X; i <= ABS_HAT3Y; i += 2) {
+             int hat_x = -1;
+             int hat_y = -1;
+--- a/src/render/software/SDL_render_sw.c
++++ b/src/render/software/SDL_render_sw.c
+@@ -613,13 +613,28 @@
+     return 0;
+ }
+ 
++/* muOS composites its UI with premultiplied alpha, which GPU renderers support as a custom blend mode */
++static SDL_BlendMode SW_MapBlendMode(SDL_BlendMode blend)
++{
++    if (blend == SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD,
++                                            SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD)) {
++        return SDL_BLENDMODE_BLEND;
++    }
++    return blend;
++}
++
++static SDL_bool SW_SupportsBlendMode(SDL_Renderer *renderer, SDL_BlendMode blendMode)
++{
++    return SW_MapBlendMode(blendMode) != blendMode;
++}
++
+ static void PrepTextureForCopy(const SDL_RenderCommand *cmd)
+ {
+     const Uint8 r = cmd->data.draw.r;
+     const Uint8 g = cmd->data.draw.g;
+     const Uint8 b = cmd->data.draw.b;
+     const Uint8 a = cmd->data.draw.a;
+-    const SDL_BlendMode blend = cmd->data.draw.blend;
++    const SDL_BlendMode blend = SW_MapBlendMode(cmd->data.draw.blend);
+     SDL_Texture *texture = cmd->data.draw.texture;
+     SDL_Surface *surface = (SDL_Surface *)texture->driverdata;
+     const SDL_bool colormod = ((r & g & b) != 0xFF);
+@@ -708,7 +723,7 @@
+                 const Uint8 a = cmd->data.draw.a;
+                 const int count = (int) cmd->data.draw.count;
+                 SDL_Point *verts = (SDL_Point *) (((Uint8 *) vertices) + cmd->data.draw.first);
+-                const SDL_BlendMode blend = cmd->data.draw.blend;
++                const SDL_BlendMode blend = SW_MapBlendMode(cmd->data.draw.blend);
+                 SetDrawState(surface, &drawstate);
+ 
+                 /* Apply viewport */
+@@ -735,7 +750,7 @@
+                 const Uint8 a = cmd->data.draw.a;
+                 const int count = (int) cmd->data.draw.count;
+                 SDL_Point *verts = (SDL_Point *) (((Uint8 *) vertices) + cmd->data.draw.first);
+-                const SDL_BlendMode blend = cmd->data.draw.blend;
++                const SDL_BlendMode blend = SW_MapBlendMode(cmd->data.draw.blend);
+                 SetDrawState(surface, &drawstate);
+ 
+                 /* Apply viewport */
+@@ -762,7 +777,7 @@
+                 const Uint8 a = cmd->data.draw.a;
+                 const int count = (int) cmd->data.draw.count;
+                 SDL_Rect *verts = (SDL_Rect *) (((Uint8 *) vertices) + cmd->data.draw.first);
+-                const SDL_BlendMode blend = cmd->data.draw.blend;
++                const SDL_BlendMode blend = SW_MapBlendMode(cmd->data.draw.blend);
+                 SetDrawState(surface, &drawstate);
+ 
+                 /* Apply viewport */
+@@ -868,7 +883,7 @@
+                 SDL_Rect *verts = (SDL_Rect *) (((Uint8 *) vertices) + cmd->data.draw.first);
+                 const int count = (int) cmd->data.draw.count;
+                 SDL_Texture *texture = cmd->data.draw.texture;
+-                const SDL_BlendMode blend = cmd->data.draw.blend;
++                const SDL_BlendMode blend = SW_MapBlendMode(cmd->data.draw.blend);
+ 
+                 SetDrawState(surface, &drawstate);
+ 
+@@ -1014,6 +1029,7 @@
+     renderer->WindowEvent = SW_WindowEvent;
+     renderer->GetOutputSize = SW_GetOutputSize;
+     renderer->CreateTexture = SW_CreateTexture;
++    renderer->SupportsBlendMode = SW_SupportsBlendMode;
+     renderer->UpdateTexture = SW_UpdateTexture;
+     renderer->LockTexture = SW_LockTexture;
+     renderer->UnlockTexture = SW_UnlockTexture;

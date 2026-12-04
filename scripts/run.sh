@@ -1,0 +1,66 @@
+#!/bin/sh
+# Boots the emulated RG35XX H. Usage: scripts/run.sh [--headless] [-- extra qemu args]
+#
+#   STATE    directory for the SD card and control sockets (default state/)
+#   SDCARD   SD card image (default $STATE/sdcard.img, created by scripts/mkimage.sh)
+#   SHARE    host directory mounted in the guest at /mnt/host (default share/)
+#   SSH_PORT host port forwarded to guest port 22 (default 2222)
+#   PAD      host evdev gamepad to pass through, e.g. /dev/input/by-id/...-event-joystick
+#   SMP/MEM  CPU count and RAM in MiB (default 4 and 1024, as on the device)
+#   AUDIO    QEMU audio backend: pa, pipewire, alsa or none (default pa when a sound server runs)
+#   EXTRA_APPEND  extra guest kernel command line arguments
+set -eu
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+STATE="${STATE:-$ROOT/state}"
+SDCARD="${SDCARD:-$STATE/sdcard.img}"
+SHARE="${SHARE:-$ROOT/share}"
+SSH_PORT="${SSH_PORT:-2222}"
+SMP="${SMP:-4}"
+MEM="${MEM:-1024}"
+DISPLAY_ARGS="-display sdl,show-cursor=on"
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--headless) DISPLAY_ARGS="-display none" ;;
+		--) shift; break ;;
+		*) printf 'unknown option: %s\n' "$1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+for F in "$ROOT/out/Image" "$ROOT/out/initramfs.cpio.gz" "$SDCARD"; do
+	[ -f "$F" ] || { printf 'missing %s; run ./build.sh and scripts/mkimage.sh first\n' "$F" >&2; exit 1; }
+done
+mkdir -p "$SHARE" "$STATE"
+
+PAD_ARGS=""
+[ -n "${PAD-}" ] && PAD_ARGS="-device virtio-input-host-pci,evdev=$PAD"
+
+if [ -z "${AUDIO-}" ]; then
+	AUDIO=none
+	pactl info >/dev/null 2>&1 && AUDIO=pa
+fi
+AUDIO_ARGS="-audiodev $AUDIO,id=snd0"
+
+# A healthy, unplugged battery; change at runtime under /sys/module/test_power/parameters
+BATTERY_ARGS="test_power.battery_capacity=90 test_power.battery_voltage=3940000 test_power.ac_online=off test_power.usb_online=off"
+
+# shellcheck disable=SC2086
+exec qemu-system-aarch64 \
+	-name "MustardOS RG35XX H" \
+	-M virt -cpu cortex-a53 -smp "$SMP" -m "$MEM" \
+	-kernel "$ROOT/out/Image" -initrd "$ROOT/out/initramfs.cpio.gz" \
+	-append "console=ttyAMA0 loglevel=4 snum=MUOSEMU0001 $BATTERY_ARGS ${EXTRA_APPEND-}" \
+	-device sdhci-pci -drive if=none,id=sd0,file="$SDCARD",format=raw -device sd-card,drive=sd0 \
+	-device virtio-gpu-pci,xres=640,yres=480 $DISPLAY_ARGS \
+	-device virtio-keyboard-pci $PAD_ARGS \
+	-netdev user,id=net0,hostfwd=tcp::"$SSH_PORT"-:22 -device virtio-net-pci,netdev=net0 \
+	-virtfs local,path="$SHARE",mount_tag=hostshare,security_model=none,id=hostshare \
+	$AUDIO_ARGS -device intel-hda -device hda-output,audiodev=snd0 \
+	-device virtio-rng-pci \
+	-device virtio-serial-pci -chardev socket,id=dbgcon,path="$STATE/console.sock",server=on,wait=off \
+	-device virtconsole,chardev=dbgcon \
+	-qmp unix:"$STATE/qmp.sock",server=on,wait=off \
+	-serial mon:stdio \
+	"$@"

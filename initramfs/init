@@ -1,0 +1,53 @@
+#!/bin/busybox sh
+# Emulator shim: prepares the untouched muOS rootfs for QEMU, then hands over
+# to its own busybox init exactly as the device bootloader would.
+/bin/busybox --install -s /bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+LOG() { printf 'emu-init: %s\n' "$*" >/dev/kmsg; }
+
+ROOT_DEV=/dev/mmcblk0p5
+TRIES=0
+while [ ! -b "$ROOT_DEV" ]; do
+	TRIES=$((TRIES + 1))
+	[ "$TRIES" -gt 100 ] && { LOG "no $ROOT_DEV, dropping to shell"; exec sh; }
+	sleep 0.1
+done
+
+mkdir -p /newroot
+mount -t ext4 -o rw,noatime "$ROOT_DEV" /newroot || { LOG "cannot mount $ROOT_DEV"; exec sh; }
+
+# Emulator payload lives in /opt/emu on the rootfs so chrooted helpers keep working after switch_root
+mkdir -p /newroot/opt/emu /newroot/mnt/host
+cp -a /emu/. /newroot/opt/emu/
+
+# The device SDL2 only drives the Mali GPU; overlay the framebuffer build without touching the image file
+mount --bind /newroot/opt/emu/libSDL2-2.0.so.0.2800.5 /newroot/usr/lib/libSDL2-2.0.so.0.2800.5
+
+# QEMU user networking is fixed, so configure it statically rather than waiting on DHCP
+if [ -d /sys/class/net/eth0 ]; then
+	ip link set lo up
+	ip link set eth0 up
+	ip addr add 10.0.2.15/24 dev eth0
+	ip route add default via 10.0.2.2
+fi
+
+if grep -qw hostshare /sys/bus/virtio/drivers/9pnet_virtio/*/mount_tag 2>/dev/null; then
+	mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144 hostshare /newroot/mnt/host ||
+		LOG "host share mount failed"
+fi
+
+mount -t devtmpfs devtmpfs /newroot/dev
+chroot /newroot /opt/emu/emu-inputd -d || LOG "emu-inputd failed to start"
+chroot /newroot /bin/sh /opt/emu/emu-agent.sh </dev/null >/dev/null 2>&1 &
+# Root shell on the virtio console (state/console.sock on the host) for debugging the guest
+if [ -c /newroot/dev/hvc0 ]; then
+	chroot /newroot /bin/sh -c 'while :; do setsid -c /bin/sh -l </dev/hvc0 >/dev/hvc0 2>&1; sleep 1; done' </dev/null >/dev/null 2>&1 &
+fi
+
+umount /proc /sys
+umount -l /dev
+exec switch_root /newroot /sbin/init
