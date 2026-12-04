@@ -4,6 +4,8 @@
 qmp.py screenshot out.png      save the current screen
 qmp.py press KEY [KEY...]      tap keys (QEMU qcode names, e.g. x ret up esc)
 qmp.py hold MS KEY             hold a key for MS milliseconds
+qmp.py powerdown               ask muOS to shut down cleanly
+qmp.py hmp 'info snapshots'    run a human monitor command
 qmp.py cmd '{"execute": ...}'  send a raw QMP command
 """
 
@@ -66,6 +68,10 @@ def main(argv):
         q.execute("input-send-event", events=[key_event(qcode, True)])
         time.sleep(ms / 1000)
         q.execute("input-send-event", events=[key_event(qcode, False)])
+    elif cmd == "powerdown":
+        q.execute("system_powerdown")
+    elif cmd == "hmp":
+        print(q.execute("human-monitor-command", **{"command-line": argv[2]}), end="")
     elif cmd == "cmd":
         req = json.loads(argv[2])
         print(json.dumps(q.execute(req["execute"], **req.get("arguments", {})), indent=2))

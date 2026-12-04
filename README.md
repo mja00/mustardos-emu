@@ -18,12 +18,13 @@ flowchart LR
 | Device part | In the emulator |
 | --- | --- |
 | H700 SoC | QEMU `virt`, 4x Cortex-A53, 1 GiB |
-| SD card | the release image as a real SD card (`mmcblk0`), grown to 16 GiB |
+| SD card | the release image as a real SD card (`mmcblk0`), grown to 16 GiB, with writes going to a qcow2 overlay |
 | Kernel | Linux 6.12 LTS with everything built in (`kernel/emu.config`) |
 | Display | virtio-gpu as `/dev/fb0`, 640x480 |
 | GPU (Mali) | none; SDL2 is replaced by the same version (2.28.5) with a framebuffer video driver, forced software renderer, premultiplied-alpha blending and muOS's joystick button order (`sdl/muosfb.patch`) |
-| Buttons | `emu-inputd` recreates the device's `muOS-Input-Source` gpio-keys node and power key |
-| Battery | kernel test power supply renamed to `axp2202-battery` / `axp2202-usb` |
+| Buttons and sticks | `emu-inputd` recreates the device's `muOS-Input-Source` gpio-keys node (buttons, D-pad, both sticks) and power key |
+| Rumble | no motor; `emu-inputd` prints `rumble on` / `rumble off` on the terminal running `run.sh` |
+| Battery | kernel test power supply renamed to `axp2202-battery` / `axp2202-usb`; set it with `scripts/battery.sh` |
 | Audio | Intel HDA into the host sound server (`AUDIO=pa` by default); QEMU's virtio-sound sometimes stalls, which hangs muOS apps when they close audio |
 | Wi-Fi | none; wired QEMU user networking on `eth0` (internet works, the Wi-Fi UI does not) |
 
@@ -42,12 +43,14 @@ scripts/run.sh                                               # opens a 640x480 w
 ```
 
 The first boot runs the normal muOS installer: pick **Install**, keep **exFAT**, confirm, and
-wait for the credits; it reboots into the main menu. The card lives in `state/sdcard.img`;
-delete it and rerun `mkimage.sh` for a factory-fresh device.
+wait for the credits; it reboots into the main menu. The card image `state/sdcard.img` is only
+read; the guest writes to `state/sdcard.qcow2` on top of it. Delete the `.qcow2` to go back to
+the freshly made card, or delete both and rerun `mkimage.sh` for a factory-fresh device.
 
 `scripts/run.sh --headless` runs without a window (use `scripts/qmp.py screenshot` to see it).
-Shut down from the muOS power menu; killing QEMU works but muOS shows an "Unexpected Power Loss"
-notice on the next boot (dismiss with B). Other knobs (`AUDIO`, `PAD`, `SSH_PORT`, `MEM`, `SMP`,
+Shut down from the muOS power menu or with `scripts/qmp.py powerdown`, which runs muOS's own
+power-off. Closing the window or killing QEMU works too, but muOS then shows an "Unexpected
+Power Loss" notice on the next boot (dismiss with B). Other knobs (`AUDIO`, `PAD`, `SSH_PORT`, `MEM`, `SMP`,
 `STATE`, `EXTRA_APPEND`) are listed at the top of `scripts/run.sh`. `STATE` points at another
 card and socket directory, so a second VM can run alongside the first.
 
@@ -60,6 +63,8 @@ card and socket directory, so a second VM can run alongside the first.
 | L1 / R1 | Q / W |
 | L2 / R2 | 1 / 2 |
 | L3 / R3 | [ / ] |
+| Left stick | I / J / K / L |
+| Right stick | T / F / G / H |
 | Start / Select | Enter / Right Shift or Backspace |
 | Menu | Esc |
 | Volume - / + | - / = |
@@ -67,7 +72,7 @@ card and socket directory, so a second VM can run alongside the first.
 
 Face buttons follow the device's Nintendo layout (A on the right). A host gamepad can be passed
 through with `PAD=/dev/input/by-id/<pad>-event-joystick scripts/run.sh`; its buttons map by
-position. In the SDL window, Ctrl+Alt+G releases the keyboard grab.
+position and its sticks map to the device's sticks. Stick keys give full deflection. In the SDL window, Ctrl+Alt+G releases the keyboard grab.
 
 ## Developing apps
 
@@ -80,7 +85,8 @@ scripts/guest-sh.py 'cp /mnt/host/MyApp.muxapp /mnt/mmc/ARCHIVE/'
 ```
 
 Then install it from **Applications > Archive Manager**, as on the device. For a faster loop,
-copy an unpacked app folder straight into `/mnt/mmc/MUOS/application/` and reopen Applications.
+`scripts/push-app.sh path/to/MyApp` copies an unpacked app folder into
+`/mnt/mmc/MUOS/application/MyApp`; reopen Applications to see it.
 
 Tools for driving the guest:
 
@@ -88,10 +94,21 @@ Tools for driving the guest:
 | --- | --- |
 | `scripts/guest-sh.py 'cmd'` | runs a root shell command in the guest and prints its output |
 | `scripts/guest-sh.py` | interactive root shell (Ctrl+] to leave) |
+| `scripts/push-app.sh <dir>` | copies an unpacked app folder into Applications |
+| `scripts/battery.sh 5 --charging` | sets the battery level and charger (`--unplugged` to remove it) |
+| `scripts/snapshot.sh save menu` | saves the whole VM (`load`, `delete`, `list`); loading takes about a second |
 | `scripts/qmp.py screenshot out.png` | saves the current screen |
 | `scripts/qmp.py press x down ret` | taps keys (QEMU key names) |
+| `scripts/qmp.py powerdown` | shuts muOS down cleanly |
 
-Port 2222 on the host forwards to guest port 22 for when SSH is enabled in muOS web services.
+Snapshots skip the boot: save one at the main menu once, then `load` it to start each test from
+the same state. They live in `state/sdcard.qcow2`. Saving briefly unmounts `/mnt/host`, which
+QEMU requires, so nothing in the guest may be using it at that moment.
+
+muOS logs (`/opt/muos/log`) stream to `state/guest.log` on the host (`tail -f state/guest.log`).
+On the first boot the emulator turns on muOS's debug logging and its SSH service, so
+`ssh -p 2222 root@localhost` (password `root`) works without the web services menu. Turn either
+off in muOS and it stays off.
 
 ## Limits
 
@@ -99,7 +116,7 @@ Port 2222 on the host forwards to guest port 22 for when SSH is enabled in muOS 
   overlays) do not render. Anything drawing through SDL2's 2D API or the framebuffer works.
 - `SDL_Joystick*EventCodeById`, four functions muOS adds to its SDL2 fork, are not provided;
   only the bundled DraStic uses them.
-- No Wi-Fi, Bluetooth, HDMI, rumble, LEDs or analog sticks.
+- No Wi-Fi, Bluetooth, HDMI or LEDs. Rumble is only reported on the console.
 - TCG emulation is slower than the device for CPU-heavy work, but the UI is responsive.
 
 ## License

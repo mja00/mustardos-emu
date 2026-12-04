@@ -2,7 +2,8 @@
 # Boots the emulated RG35XX H. Usage: scripts/run.sh [--headless] [-- extra qemu args]
 #
 #   STATE    directory for the SD card and control sockets (default state/)
-#   SDCARD   SD card image (default $STATE/sdcard.img, created by scripts/mkimage.sh)
+#   SDCARD   SD card image (default $STATE/sdcard.img, created by scripts/mkimage.sh); the
+#            guest writes to a qcow2 overlay next to it, which also holds snapshots
 #   SHARE    host directory mounted in the guest at /mnt/host (default share/)
 #   SSH_PORT host port forwarded to guest port 22 (default 2222)
 #   PAD      host evdev gamepad to pass through, e.g. /dev/input/by-id/...-event-joystick
@@ -34,6 +35,12 @@ for F in "$ROOT/out/Image" "$ROOT/out/initramfs.cpio.gz" "$SDCARD"; do
 done
 mkdir -p "$SHARE" "$STATE"
 
+# Snapshots need qcow2, so the raw card stays as the overlay's read-only base
+OVERLAY="${SDCARD%.img}.qcow2"
+if [ ! -f "$OVERLAY" ]; then
+	qemu-img create -q -f qcow2 -b "$SDCARD" -F raw "$OVERLAY"
+fi
+
 PAD_ARGS=""
 [ -n "${PAD-}" ] && PAD_ARGS="-device virtio-input-host-pci,evdev=$PAD"
 
@@ -52,7 +59,7 @@ exec qemu-system-aarch64 \
 	-M virt -cpu cortex-a53 -smp "$SMP" -m "$MEM" \
 	-kernel "$ROOT/out/Image" -initrd "$ROOT/out/initramfs.cpio.gz" \
 	-append "console=ttyAMA0 loglevel=4 snum=MUOSEMU0001 $BATTERY_ARGS ${EXTRA_APPEND-}" \
-	-device sdhci-pci -drive if=none,id=sd0,file="$SDCARD",format=raw -device sd-card,drive=sd0 \
+	-device sdhci-pci -drive if=none,id=sd0,file="$OVERLAY",format=qcow2 -device sd-card,drive=sd0 \
 	-device virtio-gpu-pci,xres=640,yres=480 $DISPLAY_ARGS \
 	-device virtio-keyboard-pci $PAD_ARGS \
 	-netdev user,id=net0,hostfwd=tcp::"$SSH_PORT"-:22 -device virtio-net-pci,netdev=net0 \
@@ -61,6 +68,7 @@ exec qemu-system-aarch64 \
 	-device virtio-rng-pci \
 	-device virtio-serial-pci -chardev socket,id=dbgcon,path="$STATE/console.sock",server=on,wait=off \
 	-device virtconsole,chardev=dbgcon \
+	-chardev file,id=guestlog,path="$STATE/guest.log" -device virtconsole,chardev=guestlog \
 	-qmp unix:"$STATE/qmp.sock",server=on,wait=off \
 	-serial mon:stdio \
 	"$@"

@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/pci_regs.h>
 #include <linux/uinput.h>
 #include <poll.h>
 #include <signal.h>
@@ -21,12 +22,14 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
 #define SOURCE_NAME "muOS-Input-Source"
 #define POWER_NAME  "axp2202-pek"
 #define MAX_INPUTS  16
+#define FF_EFFECTS_MAX 16
 
 /* Codes from the gpio_keys node in the RG35XX H device tree */
 enum {
@@ -48,10 +51,23 @@ enum {
 };
 
 enum { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_COUNT };
+enum { STICK_LEFT, STICK_RIGHT, STICK_COUNT };
 
-/* Pseudo codes for D-pad directions, which the device reports as a hat */
-#define PAD_DIR_BASE 0x10000
-#define PAD_POWER    0x20000
+/* The device reports its sticks on these source axes; muinput remaps them (see h700_map_abs) */
+static const unsigned short stick_axes[STICK_COUNT][2] = {
+	{ ABS_Y, ABS_Z },
+	{ ABS_RY, ABS_RZ },
+};
+#define STICK_MAX 32767
+
+/* Pseudo codes for D-pad and stick directions, which the device reports as axes */
+#define PAD_DIR_BASE   0x10000
+#define PAD_LSTICK_BASE 0x10010
+#define PAD_RSTICK_BASE 0x10020
+#define PAD_POWER      0x20000
+
+/* Halts muOS the same way its own power menu does, so the next boot is clean */
+#define POWEROFF_CMD "/opt/muos/script/mux/quit.sh poweroff frontend"
 
 struct map {
 	unsigned short from;
@@ -80,6 +96,14 @@ static const struct map keyboard_map[] = {
 	{ KEY_MINUS, PAD_VOLDOWN },
 	{ KEY_EQUAL, PAD_VOLUP },
 	{ KEY_END, PAD_POWER },
+	{ KEY_I, PAD_LSTICK_BASE + DIR_UP },
+	{ KEY_K, PAD_LSTICK_BASE + DIR_DOWN },
+	{ KEY_J, PAD_LSTICK_BASE + DIR_LEFT },
+	{ KEY_L, PAD_LSTICK_BASE + DIR_RIGHT },
+	{ KEY_T, PAD_RSTICK_BASE + DIR_UP },
+	{ KEY_G, PAD_RSTICK_BASE + DIR_DOWN },
+	{ KEY_F, PAD_RSTICK_BASE + DIR_LEFT },
+	{ KEY_H, PAD_RSTICK_BASE + DIR_RIGHT },
 };
 
 /* Host pads map by face-button position, since the device uses the Nintendo layout */
@@ -108,11 +132,15 @@ static const unsigned short source_keys[] = {
 	PAD_MENU, PAD_L3, PAD_L2, PAD_R2, PAD_R3, PAD_VOLDOWN, PAD_VOLUP,
 };
 
+enum input_kind { INPUT_KEYBOARD, INPUT_GAMEPAD, INPUT_POWERDOWN };
+static const char *const input_kind_names[] = { "keyboard", "gamepad", "power-down button" };
+
 struct input {
 	int fd;
-	int is_gamepad;
+	enum input_kind kind;
 	int trigger_max[2]; /* ABS_Z, ABS_RZ maxima for analogue triggers */
 	int trigger_down[2];
+	struct input_absinfo stick_info[STICK_COUNT][2]; /* host ABS_X/Y and ABS_RX/RY ranges */
 };
 
 static struct input inputs[MAX_INPUTS];
@@ -120,6 +148,7 @@ static int ninputs;
 static int source_fd = -1;
 static int power_fd = -1;
 static int dir_held[DIR_COUNT];
+static int stick_held[STICK_COUNT][DIR_COUNT];
 static int verbose;
 
 static void logmsg(const char *fmt, ...)
@@ -137,11 +166,22 @@ static int test_bit(const unsigned long *bits, unsigned int bit)
 	return (bits[bit / (8 * sizeof(long))] >> (bit % (8 * sizeof(long)))) & 1;
 }
 
-/* is_pad adds the D-pad hat and rumble, which muinput's H700 backend requires of its source */
+static void setup_abs(int fd, unsigned short code, int minimum, int maximum)
+{
+	struct uinput_abs_setup abs;
+
+	memset(&abs, 0, sizeof(abs));
+	abs.code = code;
+	abs.absinfo.minimum = minimum;
+	abs.absinfo.maximum = maximum;
+	ioctl(fd, UI_SET_ABSBIT, code);
+	ioctl(fd, UI_ABS_SETUP, &abs);
+}
+
+/* is_pad adds the D-pad hat, sticks and rumble, which muinput's H700 backend reads from its source */
 static int create_uinput(const char *name, const unsigned short *keys, size_t nkeys, int is_pad)
 {
 	struct uinput_setup setup;
-	struct uinput_abs_setup abs;
 	int fd = open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	size_t i;
 
@@ -158,13 +198,11 @@ static int create_uinput(const char *name, const unsigned short *keys, size_t nk
 		ioctl(fd, UI_SET_EVBIT, EV_FF);
 		ioctl(fd, UI_SET_FFBIT, FF_RUMBLE);
 		ioctl(fd, UI_SET_EVBIT, EV_ABS);
-		for (i = 0; i < 2; i++) {
-			memset(&abs, 0, sizeof(abs));
-			abs.code = i == 0 ? ABS_HAT0X : ABS_HAT0Y;
-			abs.absinfo.minimum = -1;
-			abs.absinfo.maximum = 1;
-			ioctl(fd, UI_SET_ABSBIT, abs.code);
-			ioctl(fd, UI_ABS_SETUP, &abs);
+		setup_abs(fd, ABS_HAT0X, -1, 1);
+		setup_abs(fd, ABS_HAT0Y, -1, 1);
+		for (i = 0; i < STICK_COUNT; i++) {
+			setup_abs(fd, stick_axes[i][0], -STICK_MAX, STICK_MAX);
+			setup_abs(fd, stick_axes[i][1], -STICK_MAX, STICK_MAX);
 		}
 	}
 
@@ -175,7 +213,7 @@ static int create_uinput(const char *name, const unsigned short *keys, size_t nk
 	setup.id.product = 0x0001;
 	setup.id.version = 0x0100;
 	snprintf(setup.name, sizeof(setup.name), "%s", name);
-	setup.ff_effects_max = is_pad ? 16 : 0;
+	setup.ff_effects_max = is_pad ? FF_EFFECTS_MAX : 0;
 
 	if (ioctl(fd, UI_DEV_SETUP, &setup) < 0 || ioctl(fd, UI_DEV_CREATE) < 0) {
 		logmsg("create %s: %s", name, strerror(errno));
@@ -212,6 +250,31 @@ static void update_hat(void)
 	sync_dev(source_fd);
 }
 
+static void emit_stick_axis(int stick, int axis, int value)
+{
+	emit(source_fd, EV_ABS, stick_axes[stick][axis], value);
+	sync_dev(source_fd);
+}
+
+static void update_key_stick(int stick)
+{
+	const int *held = stick_held[stick];
+
+	emit(source_fd, EV_ABS, stick_axes[stick][0], (held[DIR_RIGHT] - held[DIR_LEFT]) * STICK_MAX);
+	emit(source_fd, EV_ABS, stick_axes[stick][1], (held[DIR_DOWN] - held[DIR_UP]) * STICK_MAX);
+	sync_dev(source_fd);
+}
+
+static void poweroff(void)
+{
+	logmsg("power-down request, shutting muOS down");
+	if (fork() == 0) {
+		setsid();
+		execl("/bin/sh", "sh", "-c", POWEROFF_CMD, (char *)NULL);
+		_exit(127);
+	}
+}
+
 /* value: 1 press, 0 release; autorepeat (2) is dropped as the device never repeats */
 static void press(unsigned int to, int value)
 {
@@ -221,6 +284,12 @@ static void press(unsigned int to, int value)
 	if (to >= PAD_DIR_BASE && to < PAD_DIR_BASE + DIR_COUNT) {
 		dir_held[to - PAD_DIR_BASE] = value;
 		update_hat();
+	} else if (to >= PAD_LSTICK_BASE && to < PAD_LSTICK_BASE + DIR_COUNT) {
+		stick_held[STICK_LEFT][to - PAD_LSTICK_BASE] = value;
+		update_key_stick(STICK_LEFT);
+	} else if (to >= PAD_RSTICK_BASE && to < PAD_RSTICK_BASE + DIR_COUNT) {
+		stick_held[STICK_RIGHT][to - PAD_RSTICK_BASE] = value;
+		update_key_stick(STICK_RIGHT);
 	} else if (to == PAD_POWER) {
 		if (power_fd >= 0) {
 			emit(power_fd, EV_KEY, KEY_POWER, value);
@@ -245,11 +314,30 @@ static int lookup(const struct map *table, size_t n, unsigned short code, unsign
 	return 0;
 }
 
+/* Rescales a host stick axis to the source range, whatever range the host pad reports */
+static void handle_stick(struct input *in, int stick, int axis, int value)
+{
+	const struct input_absinfo *info = &in->stick_info[stick][axis];
+	long long range = (long long)info->maximum - info->minimum;
+
+	if (range <= 0)
+		return;
+	emit_stick_axis(stick, axis, (int)(((long long)value - info->minimum) * 2 * STICK_MAX / range - STICK_MAX));
+}
+
 static void handle_abs(struct input *in, const struct input_event *ev)
 {
 	int i;
 
 	switch (ev->code) {
+	case ABS_X:
+	case ABS_Y:
+		handle_stick(in, STICK_LEFT, ev->code == ABS_Y, ev->value);
+		break;
+	case ABS_RX:
+	case ABS_RY:
+		handle_stick(in, STICK_RIGHT, ev->code == ABS_RY, ev->value);
+		break;
 	case ABS_HAT0X:
 		press(PAD_DIR_BASE + DIR_LEFT, ev->value < 0);
 		press(PAD_DIR_BASE + DIR_RIGHT, ev->value > 0);
@@ -275,13 +363,22 @@ static void handle_abs(struct input *in, const struct input_event *ev)
 static void handle_event(struct input *in, const struct input_event *ev)
 {
 	unsigned int to;
+	int found;
+
+	if (in->kind == INPUT_POWERDOWN) {
+		if (ev->type == EV_KEY && ev->code == KEY_POWER && ev->value == 1)
+			poweroff();
+		return;
+	}
 
 	if (ev->type == EV_KEY) {
-		int found = in->is_gamepad ? lookup(gamepad_map, sizeof(gamepad_map) / sizeof(gamepad_map[0]), ev->code, &to)
-					   : lookup(keyboard_map, sizeof(keyboard_map) / sizeof(keyboard_map[0]), ev->code, &to);
+		if (in->kind == INPUT_GAMEPAD)
+			found = lookup(gamepad_map, sizeof(gamepad_map) / sizeof(gamepad_map[0]), ev->code, &to);
+		else
+			found = lookup(keyboard_map, sizeof(keyboard_map) / sizeof(keyboard_map[0]), ev->code, &to);
 		if (found)
 			press(to, ev->value);
-	} else if (ev->type == EV_ABS && in->is_gamepad) {
+	} else if (ev->type == EV_ABS && in->kind == INPUT_GAMEPAD) {
 		handle_abs(in, ev);
 	}
 }
@@ -338,13 +435,27 @@ static void try_add(const char *event)
 	memset(in, 0, sizeof(*in));
 	in->fd = fd;
 
-	if (test_bit(evbits, EV_KEY) && test_bit(keybits, BTN_GAMEPAD)) {
-		in->is_gamepad = 1;
+	if (!test_bit(evbits, EV_KEY)) {
+		close(fd);
+		return;
+	}
+
+	if (test_bit(keybits, BTN_GAMEPAD)) {
+		in->kind = INPUT_GAMEPAD;
 		for (i = 0; i < 2; i++) {
 			if (ioctl(fd, EVIOCGABS(i == 0 ? ABS_Z : ABS_RZ), &absinfo) == 0)
 				in->trigger_max[i] = absinfo.maximum;
 		}
-	} else if (!(test_bit(evbits, EV_KEY) && test_bit(keybits, KEY_X) && test_bit(keybits, KEY_ENTER))) {
+		ioctl(fd, EVIOCGABS(ABS_X), &in->stick_info[STICK_LEFT][0]);
+		ioctl(fd, EVIOCGABS(ABS_Y), &in->stick_info[STICK_LEFT][1]);
+		ioctl(fd, EVIOCGABS(ABS_RX), &in->stick_info[STICK_RIGHT][0]);
+		ioctl(fd, EVIOCGABS(ABS_RY), &in->stick_info[STICK_RIGHT][1]);
+	} else if (!strcmp(name, "gpio-keys") && test_bit(keybits, KEY_POWER)) {
+		/* QEMU's virt board delivers system_powerdown as KEY_POWER on this node */
+		in->kind = INPUT_POWERDOWN;
+	} else if (test_bit(keybits, KEY_X) && test_bit(keybits, KEY_ENTER)) {
+		in->kind = INPUT_KEYBOARD;
+	} else {
 		close(fd);
 		return;
 	}
@@ -354,7 +465,7 @@ static void try_add(const char *event)
 		logmsg("grab %s (%s): %s", path, name, strerror(errno));
 
 	ninputs++;
-	logmsg("using %s \"%s\" as %s", path, name, in->is_gamepad ? "gamepad" : "keyboard");
+	logmsg("using %s \"%s\" as %s", path, name, input_kind_names[in->kind]);
 }
 
 /* muinput uploads a rumble effect at start-up; uinput blocks it until we acknowledge */
@@ -363,6 +474,11 @@ static void handle_ff_requests(void)
 	struct input_event ev;
 
 	while (read(source_fd, &ev, sizeof(ev)) == sizeof(ev)) {
+		/* muinput plays its own fixed effect for any app rumble, so only on/off is meaningful */
+		if (ev.type == EV_FF) {
+			logmsg("rumble %s", ev.value ? "on" : "off");
+			continue;
+		}
 		if (ev.type != EV_UINPUT)
 			continue;
 		if (ev.code == UI_FF_UPLOAD) {
@@ -422,6 +538,61 @@ static void scan_inputs(void)
 	closedir(dir);
 }
 
+/*
+ * QEMU's sdhci-pci migrates its SDHCI registers but not its PCI config, so after a snapshot
+ * load the SD card's BAR is unmapped and every block read fails. We keep a copy of the config
+ * and write it back as soon as the memory-enable bit reads as cleared.
+ */
+#define SDHCI_CLASS "0x080501"
+#define SDHCI_CHECK_MS 50
+
+static int sdhci_fd = -1;
+static unsigned char sdhci_config[PCI_STD_HEADER_SIZEOF];
+
+static void find_sdhci(void)
+{
+	char path[300], class[16];
+	struct dirent *de;
+	DIR *dir = opendir("/sys/bus/pci/devices");
+	FILE *f;
+
+	if (!dir)
+		return;
+	while (sdhci_fd < 0 && (de = readdir(dir))) {
+		snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/class", de->d_name);
+		f = fopen(path, "re");
+		if (!f)
+			continue;
+		if (fgets(class, sizeof(class), f) && !strncmp(class, SDHCI_CLASS, strlen(SDHCI_CLASS))) {
+			snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/config", de->d_name);
+			sdhci_fd = open(path, O_RDWR | O_CLOEXEC);
+			if (sdhci_fd >= 0 && pread(sdhci_fd, sdhci_config, sizeof(sdhci_config), 0) != sizeof(sdhci_config)) {
+				close(sdhci_fd);
+				sdhci_fd = -1;
+			}
+		}
+		fclose(f);
+	}
+	closedir(dir);
+}
+
+static void check_sdhci(void)
+{
+	unsigned short command;
+	const int bars = PCI_BASE_ADDRESS_0, bars_len = PCI_CARDBUS_CIS - PCI_BASE_ADDRESS_0;
+
+	/* We start before muOS mounts /sys, so keep looking until it appears */
+	if (sdhci_fd < 0)
+		find_sdhci();
+	if (sdhci_fd < 0 || pread(sdhci_fd, &command, sizeof(command), PCI_COMMAND) != sizeof(command) ||
+	    (command & PCI_COMMAND_MEMORY))
+		return;
+	/* BARs before the command register, so memory decoding never turns on at address 0 */
+	if (pwrite(sdhci_fd, sdhci_config + bars, bars_len, bars) == bars_len &&
+	    pwrite(sdhci_fd, sdhci_config + PCI_COMMAND, 2, PCI_COMMAND) == 2)
+		logmsg("restored SD controller PCI config after a snapshot load");
+}
+
 int main(int argc, char **argv)
 {
 	struct pollfd pfds[MAX_INPUTS + 2];
@@ -436,6 +607,8 @@ int main(int argc, char **argv)
 	}
 
 	signal(SIGPIPE, SIG_IGN);
+	/* Reaps the power-off helper without a handler */
+	signal(SIGCHLD, SIG_IGN);
 
 	power_fd = create_uinput(POWER_NAME, power_keys, 1, 0);
 	source_fd = create_uinput(SOURCE_NAME, source_keys, sizeof(source_keys) / sizeof(source_keys[0]), 1);
@@ -446,6 +619,10 @@ int main(int argc, char **argv)
 		logmsg("daemon: %s", strerror(errno));
 		return 1;
 	}
+
+	/* After a snapshot load the SD card is gone until check_sdhci runs, so none of it may page in */
+	if (mlockall(MCL_CURRENT | MCL_FUTURE) < 0)
+		logmsg("mlockall: %s", strerror(errno));
 
 	inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 	if (inotify_fd >= 0)
@@ -464,12 +641,13 @@ int main(int argc, char **argv)
 		pfds[n + 1].fd = source_fd;
 		pfds[n + 1].events = POLLIN;
 
-		if (poll(pfds, n + 2, -1) < 0) {
+		if (poll(pfds, n + 2, SDHCI_CHECK_MS) < 0) {
 			if (errno == EINTR)
 				continue;
 			logmsg("poll: %s", strerror(errno));
 			return 1;
 		}
+		check_sdhci();
 
 		if (pfds[n].revents & POLLIN) {
 			char buf[4096];

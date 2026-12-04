@@ -1,7 +1,10 @@
 # Roadmap
 
-Ideas for making the emulator closer to a real RG35XX H. Nothing here is implemented yet.
-Each entry lists what differs from the device today, the proposed approach, and rough effort.
+Ideas for making the emulator closer to a real RG35XX H. Each entry lists what differs from the
+device today, the proposed approach, and rough effort.
+
+Done (see README): 4 analog sticks, 6 rumble, 7 battery control, 8 clean power-off, 11 app push
+script, 12 snapshots, 13 logs and SSH by default. Their numbers are kept so references stay valid.
 
 ## Fidelity gaps (an app can work here and break on the device)
 
@@ -47,15 +50,6 @@ MustardOS organisation's public repos, so this means reimplementing the behaviou
 
 ## Missing or faked hardware
 
-### 4. Analog sticks
-
-**Today:** `emu-inputd` creates the d-pad hat and analog triggers, but no stick axes.
-
-**Proposal:** add `ABS_X/ABS_Y/ABS_RX/ABS_RY` to the gamepad node and map them from a host
-gamepad's sticks (or a key cluster / mouse when `PAD` is unset).
-
-**Effort:** small. **Payoff:** medium.
-
 ### 5. Wi-Fi
 
 **Today:** wired QEMU user networking on `eth0`. muOS's network screens expect `wlan0`.
@@ -68,36 +62,6 @@ gamepad's sticks (or a key cluster / mouse when `PAD` is unset).
   network screens behave as on the device.
 
 **Effort:** medium. **Payoff:** medium (network apps such as Tailscale).
-
-### 6. Rumble
-
-**Proposal:** `emu-inputd` already owns force-feedback uploads on the gamepad node. Surface
-play/stop events to the host (log line on the console, or a window flash) so apps can check
-their rumble calls.
-
-**Effort:** small. **Payoff:** low to medium.
-
-### 7. Battery and charging at runtime
-
-**Today:** fixed values from `BATTERY_ARGS` in `scripts/run.sh`. They can already be changed
-by hand under `/sys/module/test_power/parameters` in the guest.
-
-**Proposal:** a host command (e.g. `scripts/battery.sh 5 --charging`) that writes those
-parameters through `guest-sh.py`, to test low-battery warnings, the charge screen
-(`muxcharge`) and auto-shutdown.
-
-**Effort:** small. **Payoff:** medium.
-
-### 8. Power button and clean shutdown
-
-**Today:** closing the QEMU window kills the guest, and muOS shows "Unexpected Power Loss"
-on the next boot.
-
-**Proposal:** route QEMU's `system_powerdown` (window close, QMP) to a press of the
-`axp2202-pek` key in `emu-inputd`, so muOS runs its own shutdown. Add a long-press keyboard
-shortcut for suspend.
-
-**Effort:** small. **Payoff:** medium.
 
 ### 9. HDMI output
 
@@ -115,31 +79,11 @@ apps that read ROMs or data from SD2 or USB.
 
 ## Developer workflow
 
-### 11. Push an app without the archive round trip
-
-**Proposal:** `scripts/push-app.sh <dir>` that copies an app folder into
-`/mnt/mmc/MUOS/application/` over the console shell (or SSH) and refreshes the list.
-
-**Effort:** small. **Payoff:** high.
-
-### 12. Snapshots
-
-**Proposal:** run from a qcow2 overlay on top of the SD card, save a VM snapshot at the main
-menu, and restore it to skip the ~60 s boot or to reset to a clean install between tests.
-
-**Effort:** small. **Payoff:** high.
-
-### 13. Logs and SSH by default
-
-**Proposal:** stream `/opt/muos/log` and app stderr to the host terminal, and enable the SSH
-service on first boot so the `SSH_PORT` forward works without the web services menu.
-
-**Effort:** small. **Payoff:** medium.
-
 ### 14. Scripted UI tests
 
 **Proposal:** build on `scripts/qmp.py`: press keys, wait until the screen matches a reference
-image, assert, and run headless in CI. App repos (e.g. the Tailscale plugin) could smoke-test
+image, assert, and run headless in CI. `scripts/snapshot.sh load` gives each test the same
+starting state. App repos (e.g. the Tailscale plugin) could smoke-test
 on the real OS instead of a bare container.
 
 **Effort:** medium. **Payoff:** high.
@@ -155,10 +99,8 @@ the RG40XX, RG CubeXX, RG34XX and similar devices sharing this firmware family.
 
 | Item | Effort | Payoff |
 | --- | --- | --- |
-| 4 Analog sticks | Small | Medium |
-| 7, 8 Battery control, clean power-off | Small | Medium |
-| 11, 12 App push script, snapshots | Small | High |
-| 13 Logs and SSH | Small | Medium |
+| 2 CPU pacing | Small to try | Medium |
+| 10 SD2 and USB storage | Small to medium | Medium |
 | 3 muOS SDL2 behaviour | Medium | High |
 | 5 Wi-Fi | Medium | Medium |
 | 14 Scripted UI tests | Medium | High |

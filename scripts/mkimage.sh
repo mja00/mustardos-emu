@@ -24,5 +24,7 @@ BYTES=$(stat -c %s "$OUT.part")
 [ $((BYTES & (BYTES - 1))) -eq 0 ] || { printf 'size %s is not a power of two\n' "$SIZE" >&2; rm -f "$OUT.part"; exit 1; }
 
 sfdisk --quiet --relocate gpt-bak-std "$OUT.part"
+# An overlay (and its snapshots) from an older card would corrupt the new one
+rm -f "${OUT%.img}.qcow2"
 mv "$OUT.part" "$OUT"
 printf 'Created %s\n' "$OUT"
