@@ -61,15 +61,37 @@ static const char *MUOSFB_Path(void)
     return (path && *path) ? path : "/dev/fb0";
 }
 
+/* run.sh GPU=virgl boots with emu.gpu=virgl; KMSDRM then drives the screen through Mesa's GLES */
+static SDL_bool MUOSFB_GpuMode(void)
+{
+    char cmdline[4096];
+    ssize_t len;
+    int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0) {
+        return SDL_FALSE;
+    }
+    len = read(fd, cmdline, sizeof(cmdline) - 1);
+    close(fd);
+    if (len <= 0) {
+        return SDL_FALSE;
+    }
+    cmdline[len] = '\0';
+    return SDL_strstr(cmdline, "emu.gpu=virgl") != NULL;
+}
+
 static int MUOSFB_Available(void)
 {
     const char *hint = SDL_GetHint(SDL_HINT_VIDEODRIVER);
 
+    if (hint && SDL_strcasecmp(hint, MUOSFB_DRIVER_NAME) == 0) {
+        return access(MUOSFB_Path(), R_OK | W_OK) == 0;
+    }
     /* Apps launched for the device may still ask for the Mali driver by name */
-    if (hint && SDL_strcasecmp(hint, MUOSFB_DRIVER_NAME) != 0 && SDL_strcasecmp(hint, "mali") != 0) {
+    if (hint && SDL_strcasecmp(hint, "mali") != 0) {
         return 0;
     }
-    return access(MUOSFB_Path(), R_OK | W_OK) == 0;
+    return !MUOSFB_GpuMode() && access(MUOSFB_Path(), R_OK | W_OK) == 0;
 }
 
 static int MUOSFB_VideoInit(_THIS)

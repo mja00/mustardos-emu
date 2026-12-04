@@ -9,6 +9,8 @@
 #   PAD      host evdev gamepad to pass through, e.g. /dev/input/by-id/...-event-joystick
 #   SMP/MEM  CPU count and RAM in MiB (default 4 and 1024, as on the device)
 #   AUDIO    QEMU audio backend: pa, pipewire, alsa or none (default pa when a sound server runs)
+#   GPU      virgl: OpenGL ES through the host GPU (virtio-gpu-gl + Mesa in the guest); snapshots
+#            don't work in this mode. Unset: software rendering to the framebuffer
 #   EXTRA_APPEND  extra guest kernel command line arguments
 #   QEMU     emulator binary (default build/qemu/qemu-system-aarch64 from scripts/build-qemu.sh
 #            if built, else qemu-system-aarch64 on PATH)
@@ -26,16 +28,31 @@ SHARE="${SHARE:-$ROOT/share}"
 SSH_PORT="${SSH_PORT:-2222}"
 SMP="${SMP:-4}"
 MEM="${MEM:-1024}"
-DISPLAY_ARGS="-display sdl,show-cursor=on"
+HEADLESS=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--headless) DISPLAY_ARGS="-display none" ;;
+		--headless) HEADLESS=1 ;;
 		--) shift; break ;;
 		*) printf 'unknown option: %s\n' "$1" >&2; exit 2 ;;
 	esac
 	shift
 done
+
+case "${GPU-}" in
+	"")
+		GPU_DEVICE=virtio-gpu-pci GPU_APPEND=""
+		DISPLAY_ARGS="-display sdl,show-cursor=on"
+		[ -n "$HEADLESS" ] && DISPLAY_ARGS="-display none"
+		;;
+	virgl)
+		GPU_DEVICE=virtio-gpu-gl-pci GPU_APPEND="emu.gpu=virgl"
+		DISPLAY_ARGS="-display sdl,gl=on,show-cursor=on"
+		# virgl needs a host GL context even without a window
+		[ -n "$HEADLESS" ] && DISPLAY_ARGS="-display egl-headless"
+		;;
+	*) printf 'unknown GPU mode: %s (expected virgl or unset)\n' "$GPU" >&2; exit 2 ;;
+esac
 
 for F in "$ROOT/out/Image" "$ROOT/out/initramfs.cpio.gz" "$SDCARD"; do
 	[ -f "$F" ] || { printf 'missing %s; run ./build.sh and scripts/mkimage.sh first\n' "$F" >&2; exit 1; }
@@ -65,9 +82,9 @@ exec "$QEMU" \
 	-name "MustardOS RG35XX H" \
 	-M virt -cpu cortex-a53 -smp "$SMP" -m "$MEM" \
 	-kernel "$ROOT/out/Image" -initrd "$ROOT/out/initramfs.cpio.gz" \
-	-append "console=ttyAMA0 loglevel=4 snum=MUOSEMU0001 $BATTERY_ARGS ${EXTRA_APPEND-}" \
+	-append "console=ttyAMA0 loglevel=4 snum=MUOSEMU0001 $BATTERY_ARGS $GPU_APPEND ${EXTRA_APPEND-}" \
 	-device sdhci-pci -drive if=none,id=sd0,file="$OVERLAY",format=qcow2 -device sd-card,drive=sd0 \
-	-device virtio-gpu-pci,xres=640,yres=480 $DISPLAY_ARGS \
+	-device "$GPU_DEVICE",xres=640,yres=480 $DISPLAY_ARGS \
 	-device virtio-keyboard-pci $PAD_ARGS \
 	-netdev user,id=net0,hostfwd=tcp::"$SSH_PORT"-:22 -device virtio-net-pci,netdev=net0,romfile= \
 	-virtfs local,path="$SHARE",mount_tag=hostshare,security_model=none,id=hostshare \

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the guest libSDL2 (upstream 2.28.5, the version muOS ships, plus the
-# muosfb driver) into out/guest/libSDL2-2.0.so.0.2800.5. Runs in the build container.
+# muosfb driver) into out/guest/libSDL2-2.0.so.0.2800.5. KMSDRM with GLES takes over from
+# muosfb when the guest boots with emu.gpu=virgl. Runs in the build container.
 # VERBOSE=1 shows the compile output instead of only its tail on failure.
 set -eu
 SDL_VER=2.28.5
@@ -8,14 +9,17 @@ SRC="build/src/SDL2-$SDL_VER"
 OBJ="build/sdl2"
 
 mkdir -p build/src out/guest
-if [ ! -d "$SRC" ]; then
-	wget -q -O "build/src/SDL2-$SDL_VER.tar.gz" "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL2-$SDL_VER.tar.gz"
-	tar -C build/src -xzf "build/src/SDL2-$SDL_VER.tar.gz"
+# Re-extract when the patch changes, since it cannot be applied on top of an older version of itself
+PATCH_SUM=$(sha256sum sdl/muosfb.patch | cut -d' ' -f1)
+if [ -d "$SRC" ] && [ "$(cat "$SRC/.muosfb-applied" 2>/dev/null)" != "$PATCH_SUM" ]; then
+	rm -rf "$SRC"
 fi
-
-if [ ! -f "$SRC/.muosfb-applied" ]; then
+if [ ! -d "$SRC" ]; then
+	[ -f "build/src/SDL2-$SDL_VER.tar.gz" ] ||
+		wget -q -O "build/src/SDL2-$SDL_VER.tar.gz" "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL2-$SDL_VER.tar.gz"
+	tar -C build/src -xzf "build/src/SDL2-$SDL_VER.tar.gz"
 	patch -d "$SRC" -p1 <sdl/muosfb.patch
-	touch "$SRC/.muosfb-applied"
+	printf '%s\n' "$PATCH_SUM" >"$SRC/.muosfb-applied"
 fi
 cp sdl/SDL_muosfb.c "$SRC/src/video/dummy/SDL_muosfb.c"
 
@@ -25,8 +29,9 @@ cmake -S "$SRC" -B "$OBJ" -G Ninja \
 	-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
 	-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-mcpu=cortex-a53 -Wno-error=incompatible-pointer-types" \
 	-DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF \
-	-DSDL_DUMMYVIDEO=ON -DSDL_OFFSCREEN=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF \
-	-DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_VULKAN=OFF -DSDL_RPI=OFF -DSDL_VIVANTE=OFF \
+	-DSDL_DUMMYVIDEO=ON -DSDL_OFFSCREEN=OFF -DSDL_X11=OFF -DSDL_WAYLAND=OFF \
+	-DSDL_KMSDRM=ON -DSDL_KMSDRM_SHARED=ON \
+	-DSDL_OPENGL=OFF -DSDL_OPENGLES=ON -DSDL_VULKAN=OFF -DSDL_RPI=OFF -DSDL_VIVANTE=OFF \
 	-DSDL_ALSA=ON -DSDL_ALSA_SHARED=ON -DSDL_PIPEWIRE=ON -DSDL_PIPEWIRE_SHARED=ON \
 	-DSDL_PULSEAUDIO=ON -DSDL_PULSEAUDIO_SHARED=ON -DSDL_JACK=OFF -DSDL_SNDIO=OFF \
 	-DSDL_LIBUDEV=ON >/dev/null
