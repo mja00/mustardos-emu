@@ -1,10 +1,12 @@
 #!/bin/sh
 # Builds the guest kernel (arm64 defconfig + kernel/emu.config) into out/Image.
-# Runs inside the build container; see scripts/docker-run.sh.
+# Runs inside the build container; see scripts/docker-run.sh. VERBOSE=1 shows the build output.
 set -eu
 KVER="${KVER:-6.12.120}"
 SRC="build/src/linux-$KVER"
 OBJ="build/linux"
+LOG=/dev/null
+[ -n "${VERBOSE-}" ] && LOG=/dev/stdout
 
 mkdir -p build/src out "$OBJ"
 if [ ! -d "$SRC" ]; then
@@ -28,6 +30,6 @@ grep -E '^CONFIG_[A-Z0-9_]+=y' kernel/emu.config | while IFS= read -r OPT; do
 	grep -qx "$OPT" "$OBJ/.config" || { printf 'kernel option not applied: %s\n' "$OPT" >&2; exit 1; }
 done || exit 1
 
-make -C "$SRC" O="$PWD/$OBJ" -j"$(nproc)" Image >/dev/null
+make -C "$SRC" O="$PWD/$OBJ" -j"$(nproc)" Image >"$LOG"
 cp "$OBJ/arch/arm64/boot/Image" out/Image
 printf 'Built out/Image (%s)\n' "$(cat "$OBJ/include/config/kernel.release")"

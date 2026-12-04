@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the guest libSDL2 (upstream 2.28.5, the version muOS ships, plus the
 # muosfb driver) into out/guest/libSDL2-2.0.so.0.2800.5. Runs in the build container.
+# VERBOSE=1 shows the compile output instead of only its tail on failure.
 set -eu
 SDL_VER=2.28.5
 SRC="build/src/SDL2-$SDL_VER"
@@ -29,7 +30,11 @@ cmake -S "$SRC" -B "$OBJ" -G Ninja \
 	-DSDL_ALSA=ON -DSDL_ALSA_SHARED=ON -DSDL_PIPEWIRE=ON -DSDL_PIPEWIRE_SHARED=ON \
 	-DSDL_PULSEAUDIO=ON -DSDL_PULSEAUDIO_SHARED=ON -DSDL_JACK=OFF -DSDL_SNDIO=OFF \
 	-DSDL_LIBUDEV=ON >/dev/null
-cmake --build "$OBJ" >"$OBJ/build.log" 2>&1 || { tail -40 "$OBJ/build.log" >&2; exit 1; }
+if [ -n "${VERBOSE-}" ]; then
+	cmake --build "$OBJ"
+else
+	cmake --build "$OBJ" >"$OBJ/build.log" 2>&1 || { tail -40 "$OBJ/build.log" >&2; exit 1; }
+fi
 cp -L "$OBJ/libSDL2-2.0.so.0" "out/guest/libSDL2-2.0.so.0.2800.5"
 aarch64-linux-gnu-strip out/guest/libSDL2-2.0.so.0.2800.5
 printf 'Built out/guest/libSDL2-2.0.so.0.2800.5\n'

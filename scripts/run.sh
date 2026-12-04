@@ -10,8 +10,15 @@
 #   SMP/MEM  CPU count and RAM in MiB (default 4 and 1024, as on the device)
 #   AUDIO    QEMU audio backend: pa, pipewire, alsa or none (default pa when a sound server runs)
 #   EXTRA_APPEND  extra guest kernel command line arguments
+#   QEMU     emulator binary (default build/qemu/qemu-system-aarch64 from scripts/build-qemu.sh
+#            if built, else qemu-system-aarch64 on PATH)
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+if [ -z "${QEMU-}" ]; then
+	QEMU=qemu-system-aarch64
+	[ -x "$ROOT/build/qemu/qemu-system-aarch64" ] && QEMU="$ROOT/build/qemu/qemu-system-aarch64"
+fi
 
 STATE="${STATE:-$ROOT/state}"
 SDCARD="${SDCARD:-$STATE/sdcard.img}"
@@ -54,7 +61,7 @@ AUDIO_ARGS="-audiodev $AUDIO,id=snd0"
 BATTERY_ARGS="test_power.battery_capacity=90 test_power.battery_voltage=3940000 test_power.ac_online=off test_power.usb_online=off"
 
 # shellcheck disable=SC2086
-exec qemu-system-aarch64 \
+exec "$QEMU" \
 	-name "MustardOS RG35XX H" \
 	-M virt -cpu cortex-a53 -smp "$SMP" -m "$MEM" \
 	-kernel "$ROOT/out/Image" -initrd "$ROOT/out/initramfs.cpio.gz" \
@@ -62,9 +69,9 @@ exec qemu-system-aarch64 \
 	-device sdhci-pci -drive if=none,id=sd0,file="$OVERLAY",format=qcow2 -device sd-card,drive=sd0 \
 	-device virtio-gpu-pci,xres=640,yres=480 $DISPLAY_ARGS \
 	-device virtio-keyboard-pci $PAD_ARGS \
-	-netdev user,id=net0,hostfwd=tcp::"$SSH_PORT"-:22 -device virtio-net-pci,netdev=net0 \
+	-netdev user,id=net0,hostfwd=tcp::"$SSH_PORT"-:22 -device virtio-net-pci,netdev=net0,romfile= \
 	-virtfs local,path="$SHARE",mount_tag=hostshare,security_model=none,id=hostshare \
-	$AUDIO_ARGS -device intel-hda -device hda-output,audiodev=snd0 \
+	$AUDIO_ARGS -device intel-hda,addr=0x10 -device hda-output,audiodev=snd0 \
 	-device virtio-rng-pci \
 	-device virtio-serial-pci -chardev socket,id=dbgcon,path="$STATE/console.sock",server=on,wait=off \
 	-device virtconsole,chardev=dbgcon \

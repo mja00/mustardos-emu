@@ -27,10 +27,19 @@ flowchart LR
 | Battery | kernel test power supply renamed to `axp2202-battery` / `axp2202-usb`; set it with `scripts/battery.sh` |
 | Audio | Intel HDA into the host sound server (`AUDIO=pa` by default); QEMU's virtio-sound sometimes stalls, which hangs muOS apps when they close audio |
 | Wi-Fi | none; wired QEMU user networking on `eth0` (internet works, the Wi-Fi UI does not) |
+| Bluetooth | none; muOS's Bluetooth init is replaced by a stub that reports it unavailable |
 
 Nothing in the firmware is patched on disk. A small initramfs mounts the rootfs, copies the
-emulator payload to `/opt/emu`, bind-mounts the framebuffer `libSDL2` over the stock one, starts
-`emu-inputd`, then hands over to muOS's own `/sbin/init`.
+emulator payload to `/opt/emu`, starts `emu-inputd`, then hands over to muOS's own `/sbin/init`.
+It bind-mounts three files over the stock ones:
+
+- the framebuffer `libSDL2`;
+- a stub `S75bluetooth.sh`, because the real one waits about 13 s for Wi-Fi and Bluetooth chips
+  that don't exist before muOS starts its frontend;
+- `device/config/audio/pf_internal`, naming the Intel HDA sink so PipeWire doesn't wait 3 s for
+  the H700 codec.
+
+Because of the stub, **Information > System Details** reports the system scripts as modified.
 
 ## Setup
 
@@ -38,9 +47,17 @@ Needs Docker (for the cross toolchain), `qemu-system-aarch64`, `sfdisk` and Pyth
 
 ```sh
 ./build.sh                                                   # kernel, SDL2, guest helpers (~5 min)
+./build.sh qemu                                              # optional patched QEMU, see below (~1 min)
 scripts/mkimage.sh ~/Downloads/MustardOS_RG35XX-H_2606.0_ANDROMEDA-*.img.gz
 scripts/run.sh                                               # opens a 640x480 window
 ```
+
+Stock QEMU's SD card model hands data over one byte at a time, which limits the card to about
+9 MB/s. `./build.sh qemu` builds QEMU 11.1.3 with `qemu/sd-block-transfers.patch`, which moves
+whole blocks instead: about 87 MB/s, and boot to the frontend drops from about 16 s to 10 s.
+It builds on the host, so it needs meson, ninja and QEMU's build dependencies (on Arch, the
+`qemu` package's dependencies already provide the headers). `scripts/run.sh` uses it when
+present; set `QEMU=qemu-system-aarch64` to use the system one.
 
 The first boot runs the normal muOS installer: pick **Install**, keep **exFAT**, confirm, and
 wait for the credits; it reboots into the main menu. The card image `state/sdcard.img` is only
@@ -117,7 +134,10 @@ off in muOS and it stays off.
 - `SDL_Joystick*EventCodeById`, four functions muOS adds to its SDL2 fork, are not provided;
   only the bundled DraStic uses them.
 - No Wi-Fi, Bluetooth, HDMI or LEDs. Rumble is only reported on the console.
-- TCG emulation is slower than the device for CPU-heavy work, but the UI is responsive.
+- CPU speed doesn't match the device and isn't uniform. Integer work (CoreMark) runs an estimated
+  twice as fast as an H700 on a fast host, while syscall-, fork- and page-fault-heavy work such as the
+  boot scripts runs slower. The frontend starts about 10 s after `run.sh` with the patched QEMU,
+  or 16 s with stock QEMU.
 
 ## License
 

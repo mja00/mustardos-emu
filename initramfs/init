@@ -27,6 +27,13 @@ cp -a /emu/. /newroot/opt/emu/
 # The device SDL2 only drives the Mali GPU; overlay the framebuffer build without touching the image file
 mount --bind /newroot/opt/emu/libSDL2-2.0.so.0.2800.5 /newroot/usr/lib/libSDL2-2.0.so.0.2800.5
 
+# muOS holds its frontend until Bluetooth init ends, which only times out here (see the stub)
+mount --bind /newroot/opt/emu/S75bluetooth.sh /newroot/opt/muos/script/init/S75bluetooth.sh
+
+# PipeWire waits 3 s for the H700 codec's sink by name; point it at the Intel HDA sink instead
+printf 'alsa_output.platform-4010000000.pcie-pci-0000_00_10.0.analog-stereo' >/newroot/opt/emu/pf_internal
+mount --bind /newroot/opt/emu/pf_internal /newroot/opt/muos/device/config/audio/pf_internal
+
 # QEMU user networking is fixed, so configure it statically rather than waiting on DHCP
 if [ -d /sys/class/net/eth0 ]; then
 	ip link set lo up

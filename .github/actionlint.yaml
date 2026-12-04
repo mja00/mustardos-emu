@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # Ubicloud runner labels used by the workflows
+  labels:
+    - ubicloud-standard-4
