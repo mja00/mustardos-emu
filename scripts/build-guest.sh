@@ -7,7 +7,7 @@ CC=aarch64-linux-gnu-gcc
 mkdir -p out/guest
 $CC -O2 -Wall -Wextra -static -o out/guest/emu-inputd guest/emu-inputd.c
 aarch64-linux-gnu-strip out/guest/emu-inputd
-cp guest/emu-agent.sh out/guest/emu-agent.sh
+cp guest/emu-agent.sh guest/S75bluetooth.sh out/guest/
 
 [ -f out/guest/libSDL2-2.0.so.0.2800.5 ] || { echo "run build-sdl.sh first" >&2; exit 1; }
 

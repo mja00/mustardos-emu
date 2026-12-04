@@ -1,0 +1,74 @@
+Move multi-block SD data a block at a time instead of a byte at a time.
+
+sd_read_data and sd_write_data returned one byte per call for CMD18/CMD25, so
+sdbus_read_data/sdbus_write_data called them 512 times per sector, and each call
+ran blk_is_inserted(), a coroutine round trip through the block graph lock. That
+was about 15% of QEMU's host CPU time while booting MustardOS. Returning the rest
+of the current block keeps the same state changes at block boundaries.
+
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -2696,25 +2696,27 @@
+
+     case 25:  /* CMD25:  WRITE_MULTIPLE_BLOCK */
+         /*
+-         * Only read one byte at a time. We will be called again with the
+-         * remaining.
++         * Take at most the rest of the current block. We will be called
++         * again with the remaining.
+          */
+-        length = 1;
+-
+         if (sd->data_offset == 0) {
+             /* Start of the block - let's check the address is valid */
+             if (!address_in_range(sd, "WRITE_MULTIPLE_BLOCK",
+                                   sd->data_start, sd->blk_len)) {
++                length = 1;
+                 break;
+             }
+             if (sd->size <= SDSC_MAX_CAPACITY) {
+                 if (sd_wp_addr(sd, sd->data_start)) {
+                     sd->card_status |= WP_VIOLATION;
++                    length = 1;
+                     break;
+                 }
+             }
+         }
+-        sd->data[sd->data_offset++] = value[0];
++        length = MIN(length, sd->blk_len - sd->data_offset);
++        memcpy(sd->data + sd->data_offset, value, length);
++        sd->data_offset += length;
+         if (sd->data_offset >= sd->blk_len) {
+             /* TODO: Check CRC before committing */
+             sd->state = sd_programming_state;
+@@ -2852,16 +2854,14 @@
+
+     case 18:  /* CMD18:  READ_MULTIPLE_BLOCK */
+         /*
+-         * We will only read one byte at a time. We will be called again with
+-         * the remaining buffer.
++         * Return at most the rest of the current block. We will be called
++         * again with the remaining buffer.
+          */
+-        length = 1;
+-
+         if (sd->data_offset == 0) {
+             if (!address_in_range(sd, "READ_MULTIPLE_BLOCK",
+                                   sd->data_start, io_len)) {
+                 *value = dummy_byte;
+-                return length;
++                return 1;
+             }
+             partition_access = sd->ext_csd[EXT_CSD_PART_CONFIG]
+                     & EXT_CSD_PART_CONFIG_ACC_MASK;
+@@ -2871,7 +2871,9 @@
+                 sd_blk_read(sd, sd->data_start, io_len);
+             }
+         }
+-        *value = sd->data[sd->data_offset++];
++        length = MIN(length, io_len - sd->data_offset);
++        memcpy(value, sd->data + sd->data_offset, length);
++        sd->data_offset += length;
+
+         if (sd->data_offset >= io_len) {
+             sd->data_start += io_len;
