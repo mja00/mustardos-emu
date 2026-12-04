@@ -101,3 +101,9 @@ Port 2222 on the host forwards to guest port 22 for when SSH is enabled in muOS 
   only the bundled DraStic uses them.
 - No Wi-Fi, Bluetooth, HDMI, rumble, LEDs or analog sticks.
 - TCG emulation is slower than the device for CPU-heavy work, but the UI is responsive.
+
+## License
+
+MIT, see `LICENSE`. The patches apply to and are built into upstream code under its own terms:
+`kernel/*.patch` modifies Linux (GPL-2.0) and `sdl/` modifies SDL2 (zlib). MustardOS firmware
+is not included.
